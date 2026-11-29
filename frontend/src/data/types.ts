@@ -14,6 +14,8 @@ export type ModuleMeta = {
   entity: string
   desc: string
   fields: string[]
+  /** 后端自动生成/回填的字段：登记弹窗不展示，避免仓员误填。 */
+  autoFields?: string[]
   statuses: string[]
   actions: string[]
   actionTargets: Record<string, string>

@@ -168,19 +168,48 @@ class TestCrossModuleDataChain:
         assert entry is None
 
     def test_warehouse_requires_quality_passed(self):
-        """成品仓库入库必须质量检测通过"""
+        """成品仓库入库必须质量检测通过（正式合格结论，而非仅报告已确认）"""
+        from tests.helpers import create_confirmed_filling, create_qc_report
+
         wh_svc = service_for("warehouse_honey")
 
-        # 灌装批次1有已通过的质量检测
-        entry, _ = wh_svc.create_entry({
-            "入库温度": "22°C", "入库湿度": "55%", "存放区域": "A区",
-            "关联灌装批次": 1
+        # 新建一条带合格首检报告的灌装批次（种子批次1已有生效入库单，不能重复占用）
+        fill = create_confirmed_filling()
+        report = create_qc_report(fill["id"], "全部指标合格，优级品")
+
+        entry, missing = wh_svc.create_entry({
+            "入库温度": "22°C", "入库湿度": "55%", "存放区域": "测试区-合格批次",
+            "关联灌装批次": fill["id"]
         })
-        assert entry is not None
+        assert entry is not None, missing
+        # 登记时即给出当批入库判定，并预关联合格报告
+        assert "准予入库" in entry["当批入库判定"]
+        assert int(entry["关联放行报告"]) == report["id"]
 
         # 确认时检查质量检测通过
         ok, msg = wh_svc.validate_action(entry, "登记入库")
-        assert ok, f"有质检通过的入库应该通过: {msg}"
+        assert ok, f"有质检合格结论的入库应该通过: {msg}"
+
+    def test_warehouse_rejects_confirmed_but_unqualified_report(self):
+        """报告已确认但判定不合格时，入库必须被拒绝（原误收漏洞回归测试）"""
+        from tests.helpers import create_confirmed_filling, create_qc_report
+
+        wh_svc = service_for("warehouse_honey")
+        fill = create_confirmed_filling()
+        create_qc_report(fill["id"], "菌落总数超标，判定不合格")
+
+        entry, _ = wh_svc.create_entry({
+            "入库温度": "22°C", "入库湿度": "55%", "存放区域": "测试区-不合格批次",
+            "关联灌装批次": fill["id"]
+        })
+        assert entry is not None
+        assert "暂不准予入库" in entry["当批入库判定"]
+
+        result, msg = wh_svc.run_action(entry["id"], "登记入库")
+        assert result is None
+        assert "无正式合格判定" in msg
+        # 未办成的单子仍保留，实际未入库、不占库位
+        assert store.find("warehouse_honey", entry["id"])["实际是否入库"] == "否"
 
     def test_trace_honey_links_three_modules(self):
         """溯源记录关联蜂场、采收、灌装三个模块"""
